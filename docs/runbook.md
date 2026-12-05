@@ -53,7 +53,7 @@ Seats used = number of assignees. Items with status Renewed/Revoked/Retired are 
 Get IDs: `GET /sites/{hostname}:/sites/Assets` (site id) and `GET /sites/{siteId}/lists?$select=id,displayName`.
 
 ## 3. The PC that runs the sync
-No server is needed. A normal Windows PC (or any always-reachable Windows machine) runs one scheduled task on weekdays, like the vuln-agent project:
+No server is needed. A normal Windows PC (or any always-reachable Windows machine) runs one scheduled task on weekdays, like the vuln-agent project (keep the two projects as sibling folders, e.g. `%USERPROFILE%\vuln-agent` and `%USERPROFILE%\asset-management`, each with its own app registration, certificate and task):
 - Windows 10/11 or Server, PowerShell 7 (or 5.1): `Install-Module Microsoft.Graph.Authentication -Scope CurrentUser`.
 - The **OneDrive sync client** signed in, with the Assets SharePoint library (or a subfolder of it) synced to the PC. Only the finished `Assets.html` is copied into that folder – never `devices.json`, `config.json`, logs or certificates.
 - The certificate of the `AssetInventory-Reader` app in the certificate store of the user that runs the task (non-exportable private key).
@@ -68,14 +68,15 @@ No server is needed. A normal Windows PC (or any always-reachable Windows machin
 - *Optional alternative:* the same `web\` folder can be served by IIS (it falls back to `data\devices.json` when no data is embedded).
 
 ## 4. Install
-1. Copy the repo to e.g. `C:\AssetMgmt`. `Copy-Item config.example.json config.json` and fill tenantId, clientId, thumbprint, SharePoint ids, and `publish.syncFolder` (the local path of the synced library folder, e.g. `C:\Users\<you>\<Company>\Assets - Documents\Assets`).
+1. Copy the repo to `%USERPROFILE%\asset-management` – a sibling of the `vuln-agent` folder, **outside** any OneDrive-synced folder (Desktop/Documents), otherwise `data\devices.json` would be synced to the cloud. `Copy-Item config.example.json config.json` and fill tenantId, clientId, thumbprint, SharePoint ids, and `publish.syncFolder` (the local path of the synced library folder, e.g. `C:\Users\<you>\<Company>\Assets - Documents\Assets`).
 2. Keep `config.json` and the `data\` and `logs\` folders readable only by the user that runs the task.
 3. Test: `pwsh scripts\Get-IntuneAssets.ps1`, then open `data\Assets.html` and the copy in the synced folder.
 
-## 5. Scheduled tasks (weekdays 08:30)
+## 5. Scheduled tasks (weekdays, after the Intune-Export task of vuln-agent at 08:30)
 ```powershell
-$a = New-ScheduledTaskAction -Execute 'pwsh.exe' -Argument '-NoProfile -File C:\AssetMgmt\scripts\Get-IntuneAssets.ps1'
-$t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 8:30
+$root = Join-Path $env:USERPROFILE 'asset-management'
+$a = New-ScheduledTaskAction -Execute 'pwsh.exe' -Argument "-NoProfile -File `"$root\scripts\Get-IntuneAssets.ps1`""
+$t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 8:45
 $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 10)
 Register-ScheduledTask -TaskName 'AssetSync' -Action $a -Trigger $t -Settings $s   # runs as the current user, when logged on
 ```
@@ -84,8 +85,8 @@ Register-ScheduledTask -TaskName 'AssetSync' -Action $a -Trigger $t -Settings $s
 ### 5b. Expiry digest
 `scripts\Send-ExpiryDigest.ps1` reads `devices.json` and notifies (German text) when a license/certificate reaches 60 / 30 / 14 / 7 days before expiry (`digest.thresholds`) and when it expires. Each stage is sent once per item and expiry date (state in `data\alert-state.json`); changing the expiry date (renewal) re-arms the item. It also warns once a day if `devices.json` is older than `digest.maxDataAgeHours` (default 96).
 ```powershell
-$a = New-ScheduledTaskAction -Execute 'pwsh.exe' -Argument '-NoProfile -File C:\AssetMgmt\scripts\Send-ExpiryDigest.ps1'
-$t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 8:50
+$a = New-ScheduledTaskAction -Execute 'pwsh.exe' -Argument "-NoProfile -File `"$root\scripts\Send-ExpiryDigest.ps1`""
+$t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 9:15
 Register-ScheduledTask -TaskName 'AssetExpiryDigest' -Action $a -Trigger $t -Settings $s
 ```
 - **Teams:** put a webhook URL in `alerts.teamsWebhookUrl` (the script posts `{"text": "..."}`; if you use a Power Automate *Workflows* webhook, adapt its trigger to accept that payload).

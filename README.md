@@ -1,12 +1,12 @@
 # Asset Management (Intune-backed)
 
-Read-only asset inventory (German UI). A scheduled PowerShell task on a Windows PC (weekdays 08:30) pulls devices from
+Read-only asset inventory (German UI). A scheduled PowerShell task on a Windows PC (weekdays 08:45) pulls devices from
 Intune (Microsoft Graph) plus a SharePoint *Asset Register* list, a *Licenses & Certificates* list and an
 *Asset Documents* library, merges them into `devices.json`, and builds **one self-contained `Assets.html`** (data embedded) that
 is copied into the OneDrive-synced SharePoint folder of the IT team. No server is needed. Data entry happens in SharePoint.
 
 ```
-scripts/Get-IntuneAssets.ps1   collector (Task Scheduler, weekdays 08:30); builds and publishes the page
+scripts/Get-IntuneAssets.ps1   collector (Task Scheduler, weekdays 08:45); builds and publishes the page
 scripts/Build-StandalonePage.ps1  inlines CSS + JS + data into one Assets.html (+ copy into the synced folder)
 scripts/Initialize-SharePoint.ps1  one-time admin script: creates the SharePoint site, lists, library, columns, views, groups
 scripts/sharepoint-schema.json   single source of truth for the SharePoint structures (checked by scripts/dev/check_schema.py)
