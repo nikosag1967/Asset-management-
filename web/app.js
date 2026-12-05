@@ -3,7 +3,7 @@
 'use strict';
 
 const $app = document.getElementById('app');
-const state = { data: null, assets: [], licenses: [], sort: { key: 'deviceName', desc: false } };
+const state = { data: null, assets: [], licenses: [], sort: { key: 'label', desc: false } };
 const DAY = 86400000;
 
 // ---------- utils ----------
@@ -27,8 +27,19 @@ function enrich(a) {
   a.hasWarrantyDoc = types.some(t => t.includes('warrant'));
   a.docCount = (a.documents || []).length;
   a.isPurchasable = a.status !== 'Retired' && a.status !== 'Lost';
+  a.class = a.class || (a.inIntune ? 'Endpoint' : 'Other');
+  a.quantity = a.quantity || 1;
+  a.childIds = a.childIds || [];
+  a.attached = a.childIds.length;
+  a.label = a.deviceName || a.hostname || [a.type, a.assetTag || a.serial].filter(Boolean).join(' · ') || a.model || a.id;
   return a;
 }
+// Peripherals (mice, cables…) are leaf items; keep them out of headline numbers unless asked for.
+const primary = a => a.class !== 'Peripheral';
+const qtySum = list => list.reduce((s, a) => s + (a.quantity || 1), 0);
+const countByQty = (arr, fn) => { const m = new Map(); arr.forEach(a => { const k = fn(a) || '(none)'; m.set(k, (m.get(k) || 0) + (a.quantity || 1)); }); return [...m].sort((a, b) => b[1] - a[1]); };
+const docRelevant = a => a.class === 'Endpoint' || a.class === 'Infrastructure' || /vehicle/i.test(a.type || '');
+const assetById = id => state.assets.find(x => x.id === id);
 const active = a => a.status !== 'Retired' && a.status !== 'Lost';
 
 // Expiry state for licenses/certificates. Thresholds come from data.config.expiry (same values the digest script uses).
@@ -122,7 +133,8 @@ function render() {
 
 // ---------- dashboard ----------
 function renderDashboard() {
-  const all = state.assets, act = all.filter(active);
+  const all = state.assets.filter(primary), act = all.filter(active);
+  const periph = state.assets.filter(a => a.class === 'Peripheral' && active(a));
   const n = (fn) => all.filter(fn).length;
   const licCount = k => state.licenses.filter(l => l.exp.key === k).length;
   const soonest = state.licenses.filter(l => EXP_ALERT.has(l.exp.key)).sort((a, b) => a.exp.days - b.exp.days);
@@ -131,15 +143,16 @@ function renderDashboard() {
   const kpi = (num, label, href, cls) => `<a class="card kpi ${cls || ''}" href="${esc(href)}"><div class="n">${num}</div><div class="l">${esc(label)}</div></a>`;
   const attention = [
     ['Stale devices (no sync)', all.filter(a => a.stale && active(a)), a => `${a.daysSinceLastSync} days`],
-    ['Missing invoice', act.filter(a => !a.hasInvoice), () => ''],
-    ['Missing warranty document', act.filter(a => !a.hasWarrantyDoc && a.type !== 'Other'), () => ''],
-    ['Missing serial number', act.filter(a => !a.serial), () => ''],
-    ['No assigned user (in use)', act.filter(a => a.status === 'In use' && !a.user), () => ''],
+    ['Missing invoice', act.filter(a => docRelevant(a) && !a.hasInvoice), () => ''],
+    ['Missing warranty document', act.filter(a => docRelevant(a) && !a.hasWarrantyDoc), () => ''],
+    ['Missing serial number', act.filter(a => !a.serial && docRelevant(a)), () => ''],
+    ['No assigned user (in use)', act.filter(a => a.status === 'In use' && a.class === 'Endpoint' && !a.user), () => ''],
   ];
   $app.innerHTML = `
     <h1>Dashboard</h1>
     <div class="grid kpis">
-      ${kpi(all.length, 'Total assets', '#/assets')}
+      ${kpi(all.length, 'Total assets (excl. peripherals)', '#/assets')}
+      ${periph.length ? kpi(qtySum(periph), 'Peripheral items', assetsLink({ class: 'Peripheral' })) : ''}
       ${kpi(n(a => a.status === 'In use'), 'In use', assetsLink({ status: 'In use' }))}
       ${kpi(n(a => a.status === 'In stock'), 'In stock', assetsLink({ status: 'In stock' }))}
       ${kpi(n(a => a.status === 'In repair'), 'In repair', assetsLink({ status: 'In repair' }), 'warn')}
@@ -154,6 +167,8 @@ function renderDashboard() {
       ${kpi(licCount('expired'), 'Licenses/certs expired', '#/licenses?state=expired', 'bad')}` : ''}
     </div>
     <div class="grid cols">
+      <div class="card"><h2>By class</h2>${bars(countByQty(state.assets.filter(active), a => a.class), v => assetsLink({ class: v }))}</div>
+      <div class="card"><h2>By category (items)</h2>${bars(countByQty(state.assets.filter(active), a => a.type).slice(0, 10), v => assetsLink({ type: v, class: 'all' }))}</div>
       <div class="card"><h2>By platform</h2>${bars(countBy(act.filter(a => a.os), a => a.os), v => assetsLink({ os: v }))}</div>
       <div class="card"><h2>By age</h2>${bars(['0-1 yr', '1-3 yrs', '3-4 yrs', '4+ yrs', 'unknown'].map(b => [b, act.filter(a => a.ageBucket === b).length]).filter(r => r[1]), v => assetsLink({ age: v }))}</div>
       <div class="card"><h2>By compliance</h2>${bars(countBy(act.filter(a => a.compliance), a => a.compliance), v => assetsLink({ compliance: v }))}</div>
@@ -177,12 +192,14 @@ function renderDashboard() {
 // ---------- asset list ----------
 const COLS = [
   { key: 'assetTag', label: 'Asset tag' },
-  { key: 'deviceName', label: 'Device' },
-  { key: 'type', label: 'Type' },
+  { key: 'label', label: 'Device / item' },
+  { key: 'class', label: 'Class' },
+  { key: 'type', label: 'Category' },
   { key: 'model', label: 'Model', val: a => `${a.manufacturer || ''} ${a.model || ''}`.trim(), csv: a => `${a.manufacturer || ''} ${a.model || ''}`.trim() },
   { key: 'serial', label: 'Serial' },
   { key: 'os', label: 'OS', val: a => a.os ? `${a.os} ${a.osVersion || ''}` : '', csv: a => a.os ? `${a.os} ${a.osVersion || ''}` : '' },
-  { key: 'user', label: 'User' },
+  { key: 'quantity', label: 'Qty' },
+  { key: 'user', label: 'User / custodian', val: a => a.user || a.custodian || '', csv: a => a.user || a.custodian || '' },
   { key: 'department', label: 'Dept' },
   { key: 'location', label: 'Location' },
   { key: 'status', label: 'Status', html: a => statusChip(a.status) },
@@ -191,13 +208,17 @@ const COLS = [
   { key: 'purchaseDate', label: 'Purchased', val: a => fmtDate(a.purchaseDate) === '—' ? '' : fmtDate(a.purchaseDate) },
   { key: 'warrantyEnd', label: 'Warranty end', html: a => a.warrantyEnd ? (a.warrantyState === 'expired' ? chip(fmtDate(a.warrantyEnd), 'bad') : a.warrantyState === 'expiring' ? chip(fmtDate(a.warrantyEnd), 'warn') : esc(fmtDate(a.warrantyEnd))) : '' },
   { key: 'docCount', label: 'Docs', html: a => a.docCount ? `📎 ${a.docCount}` : '<span class="muted">0</span>' },
+  { key: 'attached', label: 'Attached', val: a => a.attached || '' },
 ];
 const cellVal = (c, a) => c.val ? c.val(a) : (a[c.key] ?? '');
 
 function applyFilters(list, q) {
   const s = (q.get('q') || '').toLowerCase().trim();
+  const cls = q.get('class');
   return list.filter(a => {
-    if (s && !JSON.stringify([a.assetTag, a.deviceName, a.serial, a.model, a.manufacturer, a.user, a.userEmail, a.department, a.location, a.imei, a.invoiceNo, a.notes]).toLowerCase().includes(s)) return false;
+    // peripherals are hidden by default (they would drown the list) unless a class is chosen or the user searches
+    if (cls === 'all') { /* show everything */ } else if (cls) { if (a.class !== cls) return false; } else if (a.class === 'Peripheral' && !s && !q.get('type')) return false;
+    if (s && !JSON.stringify([a.assetTag, a.deviceName, a.hostname, a.ip, a.custodian, a.serial, a.model, a.manufacturer, a.user, a.userEmail, a.department, a.location, a.imei, a.invoiceNo, a.notes]).toLowerCase().includes(s)) return false;
     if (q.get('os') && a.os !== q.get('os')) return false;
     if (q.get('type') && a.type !== q.get('type')) return false;
     if (q.get('status') && a.status !== q.get('status')) return false;
@@ -224,8 +245,9 @@ function renderAssets(q) {
     <h1>Assets</h1>
     <div class="tools">
       <input type="search" id="search" placeholder="Search tag, name, serial, user, model…" value="${esc(q.get('q') || '')}">
+      <select data-f="class"><option value="">Class: all except peripherals</option>${['Endpoint', 'Infrastructure', 'Peripheral', 'Facility', 'Other'].map(c => `<option ${q.get('class') === c ? 'selected' : ''}>${c}</option>`).join('')}<option value="all" ${q.get('class') === 'all' ? 'selected' : ''}>Class: everything incl. peripherals</option></select>
       ${sel('os', 'All platforms', uniq(all.map(a => a.os)))}
-      ${sel('type', 'All types', uniq(all.map(a => a.type)))}
+      ${sel('type', 'All categories', uniq(all.map(a => a.type)))}
       ${sel('status', 'All statuses', uniq(all.map(a => a.status)))}
       ${sel('site', 'All locations', uniq(all.map(a => a.location)))}
       ${sel('dept', 'All departments', uniq(all.map(a => a.department)))}
@@ -238,7 +260,7 @@ function renderAssets(q) {
       <button class="primary" id="csv">Export CSV</button>
     </div>
     <div class="tablewrap"><table><thead><tr>${COLS.map(c => `<th data-k="${c.key}" class="${k === c.key ? 'sorted' + (state.sort.desc ? ' desc' : '') : ''}">${esc(c.label)}</th>`).join('')}</tr></thead>
-    <tbody>${rows.map(a => `<tr data-id="${esc(a.id)}" style="cursor:pointer">${COLS.map((c, i) => `<td>${i === 1 ? `<a href="#/asset/${encodeURIComponent(a.id)}">${esc(a.deviceName || '—')}</a>` : c.html ? c.html(a) : esc(cellVal(c, a))}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${COLS.length}" class="empty">No assets match the filters.</td></tr>`}</tbody></table></div>`;
+    <tbody>${rows.map(a => `<tr data-id="${esc(a.id)}" style="cursor:pointer">${COLS.map((c, i) => `<td>${i === 1 ? `<a href="#/asset/${encodeURIComponent(a.id)}">${esc(a.label || '—')}</a>` : c.html ? c.html(a) : esc(cellVal(c, a))}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${COLS.length}" class="empty">No assets match the filters.</td></tr>`}</tbody></table></div>`;
 
   const setParam = (key, val) => { const p = new URLSearchParams(location.hash.split('?')[1] || ''); val ? p.set(key, val) : p.delete(key); location.hash = '#/assets' + (p.toString() ? '?' + p : ''); };
   $app.querySelectorAll('select[data-f]').forEach(s => s.onchange = () => setParam(s.dataset.f, s.value));
@@ -259,8 +281,10 @@ function renderDetail(id, tab) {
   const libUrl = state.data.config?.sharePointLibraryUrl;
   const dl = pairs => `<dl>${pairs.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v == null || v === '' ? '<span class="muted">—</span>' : v}</dd>`).join('')}</dl>`;
   const warn = [];
-  if (a.hasInvoice === false && active(a)) warn.push(chip('No invoice attached', 'warn'));
-  if (!a.hasWarrantyDoc && active(a)) warn.push(chip('No warranty document', 'warn'));
+  if (a.hasInvoice === false && active(a) && docRelevant(a)) warn.push(chip('No invoice attached', 'warn'));
+  if (!a.hasWarrantyDoc && active(a) && docRelevant(a)) warn.push(chip('No warranty document', 'warn'));
+  if (a.parentIssue) warn.push(chip(`Parent link problem: ${a.parentIssue}`, 'bad'));
+  if (a.class === 'Peripheral' && !a.parentId && a.status === 'In use') warn.push(chip('Peripheral not attached to anything', 'warn'));
   if (a.stale) warn.push(chip(`Not synced for ${a.daysSinceLastSync} days`, 'bad'));
   if (a.encrypted === false) warn.push(chip('Not encrypted', 'bad'));
   if (a.ageBucket === '4+ yrs') warn.push(chip('Replacement candidate (4+ yrs)', 'warn'));
@@ -268,8 +292,10 @@ function renderDetail(id, tab) {
   const worst = lics.find(l => l.exp.key === 'expired' || l.exp.key === 'critical');
   if (worst) warn.push(chip(`${worst.name}: ${worst.exp.label}`, 'bad'));
   const history = (state.data.history || []).filter(h => h.assetId === a.id);
+  const kids = a.childIds.map(assetById).filter(Boolean);
+  const parent = a.parentId ? assetById(a.parentId) : null;
   const sections = {
-    hardware: dl([['Manufacturer', esc(a.manufacturer)], ['Model', esc(a.model)], ['Serial', esc(a.serial)], ['IMEI', esc(a.imei)], ['MAC (Wi-Fi)', esc(a.mac)],
+    hardware: dl([['Manufacturer', esc(a.manufacturer)], ['Model', esc(a.model)], ['Serial', esc(a.serial)], ['Quantity', a.quantity > 1 ? esc(a.quantity) : ''], ['Hostname', esc(a.hostname)], ['IP address', esc(a.ip)], ['Room / rack', esc(a.room)], ['IMEI', esc(a.imei)], ['MAC (Wi-Fi)', esc(a.mac)],
       ['Storage', a.storageTotalGB ? `${esc(a.storageFreeGB)} GB free of ${esc(a.storageTotalGB)} GB` : ''], ['Encrypted', a.encrypted == null ? '' : a.encrypted ? 'Yes' : 'No']]),
     software: dl([['OS', esc(a.os ? `${a.os} ${a.osVersion || ''}` : '')], ['Enrolled', fmtDate(a.enrolledDate)], ['Enrollment type', esc(a.enrollmentType)], ['Owner type', esc(a.ownerType)],
       ['Management state', esc(a.managementState)], ['Compliance', complianceChip(a.compliance)], ['Last sync', a.lastSync ? esc(new Date(a.lastSync).toLocaleString()) : '']]),
@@ -277,15 +303,16 @@ function renderDetail(id, tab) {
       ['Invoice no', esc(a.invoiceNo)], ['Warranty end', a.warrantyEnd ? `${fmtDate(a.warrantyEnd)} ${warrantyChip(a)}` : warrantyChip(a)], ['Planned replacement', fmtDate(a.replaceDate)], ['Cost centre', esc(a.costCentre)], ['Notes', esc(a.notes)]]),
     documents: `${a.docCount ? `<div class="tablewrap"><table class="table-static"><thead><tr><th>Document</th><th>Type</th><th>Valid until</th></tr></thead><tbody>${a.documents.map(d => `<tr><td><a href="${esc(safeUrl(d.webUrl))}" target="_blank" rel="noopener noreferrer">${esc(d.name)}</a></td><td>${esc(d.docType)}</td><td>${fmtDate(d.validUntil)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No documents linked to this asset.</div>'}
       <p class="muted">Documents open in SharePoint – access follows your SharePoint permissions. ${libUrl ? `<a href="${esc(safeUrl(libUrl))}" target="_blank" rel="noopener noreferrer">Open the library to upload a document</a> (set AssetKey to <b>${esc(a.serial || a.assetTag)}</b>).` : ''}</p>`,
+    attached: kids.length ? `<div class="tablewrap"><table class="table-static"><thead><tr><th>Item</th><th>Category</th><th>Qty</th><th>Serial</th><th>Status</th></tr></thead><tbody>${kids.map(k => `<tr><td><a href="#/asset/${encodeURIComponent(k.id)}">${esc(k.label)}</a></td><td>${esc(k.type)}</td><td>${esc(k.quantity)}</td><td>${esc(k.serial)}</td><td>${statusChip(k.status)}</td></tr>`).join('')}</tbody></table></div><p class="muted">${esc(qtySum(kids))} items in total. Change the link in SharePoint (column "Parent asset").</p>` : '<div class="empty">Nothing is attached to this asset.</div>',
     licenses: lics.length ? `<div class="tablewrap"><table class="table-static"><thead><tr><th>Expiry</th><th>Name</th><th>Type</th><th>Expiry date</th></tr></thead><tbody>${lics.map(l => `<tr class="${rowCls(l)}"><td>${expChip(l)}</td><td><a href="#/license/${encodeURIComponent(l.id)}">${esc(l.name)}</a></td><td>${esc(l.itemType)}</td><td>${fmtDate(l.expiryDate)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No licenses or certificates assigned to this device.</div>',
     history: history.length ? `<div class="tablewrap"><table class="table-static"><thead><tr><th>When</th><th>Event</th><th>Detail</th></tr></thead><tbody>${history.map(h => `<tr><td>${esc(new Date(h.at).toLocaleString())}</td><td>${esc(h.event)}</td><td>${esc(h.detail)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No recorded changes yet.</div>',
   };
-  const labels = { hardware: 'Hardware', software: 'Software / OS', lifecycle: 'Lifecycle', documents: `Documents (${a.docCount})`, licenses: `Licenses & Certs (${lics.length})`, history: 'History' };
+  const labels = { hardware: 'Hardware', software: 'Software / OS', lifecycle: 'Lifecycle', documents: `Documents (${a.docCount})`, attached: `Attached items (${kids.length})`, licenses: `Licenses & Certs (${lics.length})`, history: 'History' };
   $app.innerHTML = `
     <p><a href="#/assets">← Assets</a></p>
-    <div class="detail-head"><h1>${esc(a.deviceName || a.assetTag || a.model || a.id)}</h1>${statusChip(a.status)} ${a.inIntune ? '' : chip('Not in Intune')} <span class="muted">${esc(a.assetTag)}</span>
+    <div class="detail-head"><h1>${esc(a.label)}</h1>${statusChip(a.status)} ${a.inIntune ? '' : chip('Not in Intune')} <span class="muted">${esc(a.assetTag)}</span>
       ${intuneUrl ? `<a style="margin-left:auto" href="${esc(safeUrl(intuneUrl))}" target="_blank" rel="noopener noreferrer">Open in Intune ↗</a>` : ''}</div>
-    <div class="card" style="margin-bottom:12px">${dl([['Assigned user', a.user ? `<a href="${esc(assetsLink({ user: a.user }))}">${esc(a.user)}</a> <span class="muted">${esc(a.userEmail || '')}</span>` : ''], ['Department', esc(a.department)], ['Location', esc(a.location)], ['Type', esc(a.type)]])}</div>
+    <div class="card" style="margin-bottom:12px">${dl([['Assigned user', a.user ? `<a href="${esc(assetsLink({ user: a.user }))}">${esc(a.user)}</a> <span class="muted">${esc(a.userEmail || '')}</span>` : ''], ['Custodian', a.custodian ? `<a href="${esc(assetsLink({ q: a.custodian, class: 'all' }))}">${esc(a.custodian)}</a>` : ''], ['Part of', parent ? `<a href="#/asset/${encodeURIComponent(parent.id)}">${esc(parent.label)}</a> <span class="muted">${esc(parent.type)}</span>` : ''], ['Department', esc(a.department)], ['Location', esc(a.location)], ['Class / category', esc(a.class + ' · ' + (a.type || ''))]])}</div>
     <div class="chips">${warn.join('') || chip('No issues found', 'ok')}</div>
     <div class="tabs">${Object.entries(labels).map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? 'active' : ''}">${esc(l)}</button>`).join('')}</div>
     <div class="card">${sections[tab]}</div>`;
@@ -363,8 +390,8 @@ function renderLicense(id) {
 function renderReports(q) {
   const tab = q.get('tab') || 'warranty';
   const act = state.assets.filter(active);
-  const tabs = { warranty: 'Warranty expiry', replace: 'Replacement forecast', cost: 'Cost by dept / site', expiry: 'Expiry timeline', multi: 'Devices per user', removed: 'Recently removed', quality: 'Data quality', user: 'Per-user lookup' };
-  const link = a => `<a href="#/asset/${encodeURIComponent(a.id)}">${esc(a.deviceName || a.assetTag || a.serial || a.id)}</a>`;
+  const tabs = { warranty: 'Warranty expiry', replace: 'Replacement forecast', cost: 'Cost by dept / site', expiry: 'Expiry timeline', multi: 'Devices per user', periph: 'Peripherals per user', removed: 'Recently removed', quality: 'Data quality', user: 'Per-user lookup' };
+  const link = a => `<a href="#/asset/${encodeURIComponent(a.id)}">${esc(a.label)}</a>`;
   const table = (heads, rows) => rows.length ? `<div class="tablewrap"><table class="table-static"><thead><tr>${heads.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<div class="empty">Nothing to show ✓</div>';
   let body = '';
   if (tab === 'warranty') {
@@ -373,17 +400,17 @@ function renderReports(q) {
   } else if (tab === 'replace') {
     const yr = new Date().getFullYear();
     const target = a => a.replaceDate ? new Date(a.replaceDate).getFullYear() : (a.purchaseDate ? new Date(a.purchaseDate).getFullYear() + 4 : null);
-    const withY = act.filter(a => target(a) != null && a.type !== 'Other').map(a => ({ a, y: Math.max(target(a), yr) }));
+    const withY = act.filter(a => target(a) != null && (a.class === 'Endpoint' || a.class === 'Infrastructure')).map(a => ({ a, y: Math.max(target(a), yr) }));
     const years = [...new Set(withY.map(x => x.y))].sort();
     body = `<p class="muted">Based on planned replacement date, otherwise purchase year + 4. Budget estimate uses each asset's original purchase price. Overdue items are counted in ${yr}.</p>` +
       table(['Year', 'Devices', 'Estimated budget'], years.map(y => { const g = withY.filter(x => x.y === y); return [y, g.length, fmtMoney(g.reduce((s, x) => s + (Number(x.a.purchasePrice) || 0), 0))]; }));
   } else if (tab === 'cost') {
-    const agg = fn => { const m = new Map(); act.forEach(a => { const k = fn(a) || '(none)'; const o = m.get(k) || { n: 0, c: 0 }; o.n++; o.c += Number(a.purchasePrice) || 0; m.set(k, o); }); return [...m].sort((x, y) => y[1].c - x[1].c).map(([k, o]) => [esc(k), o.n, fmtMoney(o.c)]); };
+    const agg = fn => { const m = new Map(); act.forEach(a => { const k = fn(a) || '(none)'; const o = m.get(k) || { n: 0, c: 0 }; o.n += a.quantity || 1; o.c += (Number(a.purchasePrice) || 0) * (a.quantity || 1); m.set(k, o); }); return [...m].sort((x, y) => y[1].c - x[1].c).map(([k, o]) => [esc(k), o.n, fmtMoney(o.c)]); };
     body = `<div class="grid cols"><div><h2>By department</h2>${table(['Department', 'Assets', 'Purchase value'], agg(a => a.department))}</div><div><h2>By location</h2>${table(['Location', 'Assets', 'Purchase value'], agg(a => a.location))}</div></div>`;
   } else if (tab === 'expiry') {
     const items = [
       ...state.licenses.filter(l => l.exp.key !== 'inactive' && l.expiryDate).map(l => ({ kind: l.itemType, name: l.name, href: '#/license/' + encodeURIComponent(l.id), date: l.expiryDate, who: l.owner, chipHtml: expChip(l) })),
-      ...act.filter(a => a.warrantyEnd).map(a => ({ kind: 'Warranty', name: a.deviceName || a.assetTag || a.serial, href: '#/asset/' + encodeURIComponent(a.id), date: a.warrantyEnd, who: a.user, chipHtml: warrantyChip(a) })),
+      ...act.filter(a => a.warrantyEnd).map(a => ({ kind: 'Warranty', name: a.label, href: '#/asset/' + encodeURIComponent(a.id), date: a.warrantyEnd, who: a.user, chipHtml: warrantyChip(a) })),
     ].sort((x, y) => x.date.localeCompare(y.date));
     const horizon = new Date(); horizon.setMonth(horizon.getMonth() + 12);
     const shown = items.filter(i => new Date(i.date) <= horizon);
@@ -391,19 +418,29 @@ function renderReports(q) {
     body = `<p class="muted">Licenses, certificates and device warranties expiring within 12 months (renewed/revoked items hidden).</p>` +
       ([...groups].map(([k, l]) => `<h2 style="margin-top:14px">${esc(k)} <span class="chip">${l.length}</span></h2>` + table(['Item', 'Kind', 'Date', 'Responsible', 'State'], l.map(i => [`<a href="${esc(i.href)}">${esc(i.name)}</a>`, esc(i.kind), fmtDate(i.date), esc(i.who), i.chipHtml]))).join('') || '<div class="empty">Nothing expiring in the next 12 months ✓</div>');
   } else if (tab === 'multi') {
-    const m = new Map(); act.filter(a => a.user).forEach(a => m.set(a.user, [...(m.get(a.user) || []), a]));
+    const m = new Map(); act.filter(a => a.user && a.class === 'Endpoint').forEach(a => m.set(a.user, [...(m.get(a.user) || []), a]));
     const rows = [...m].filter(([, l]) => l.length >= 3).sort((a, b) => b[1].length - a[1].length);
     body = `<p class="muted">People holding 3 or more assets.</p>` + table(['User', 'Count', 'Assets'], rows.map(([u, l]) => [`<a href="${esc(assetsLink({ user: u }))}">${esc(u)}</a>`, l.length, l.map(link).join(', ')]));
+  } else if (tab === 'periph') {
+    const root = a => { let cur = a, guard = 0; while (cur.parentId && guard++ < 20) { const p = assetById(cur.parentId); if (!p) break; cur = p; } return cur; };
+    const m = new Map();
+    act.filter(a => a.class === 'Peripheral').forEach(a => { const r = root(a); const u = r.user || r.custodian || '(unassigned)'; m.set(u, [...(m.get(u) || []), a]); });
+    body = `<p class="muted">Peripherals counted for the person who holds the device they are attached to (quantity-weighted).</p>` +
+      table(['User / custodian', 'Items', 'Peripherals'], [...m].sort((x, y) => qtySum(y[1]) - qtySum(x[1])).map(([u, l]) => [u === '(unassigned)' ? esc(u) : `<a href="${esc(assetsLink({ user: u }))}">${esc(u)}</a>`, qtySum(l), l.map(a => `<a href="#/asset/${encodeURIComponent(a.id)}">${esc(a.type)}${a.quantity > 1 ? ' ×' + a.quantity : ''}</a>`).join(', ')]));
   } else if (tab === 'removed') {
     const list = (state.data.history || []).filter(h => h.event === 'removed' || h.event === 'added').sort((a, b) => b.at.localeCompare(a.at));
     body = table(['When', 'Event', 'Asset', 'Detail'], list.map(h => [esc(new Date(h.at).toLocaleString()), chip(h.event, h.event === 'removed' ? 'bad' : 'ok'), esc(h.label), esc(h.detail)]));
   } else if (tab === 'quality') {
     const checks = [
       ['Intune devices not in the Asset Register (no purchase/warranty data)', act.filter(a => a.inIntune && !a.purchaseDate)],
-      ['Assets without invoice document', act.filter(a => !a.hasInvoice)],
-      ['Assets without warranty document', act.filter(a => !a.hasWarrantyDoc)],
-      ['Assets without serial number', act.filter(a => !a.serial)],
+      ['Assets without invoice document', act.filter(a => docRelevant(a) && !a.hasInvoice)],
+      ['Assets without warranty document', act.filter(a => docRelevant(a) && !a.hasWarrantyDoc)],
+      ['Assets without serial number', act.filter(a => docRelevant(a) && !a.serial)],
       ['Assets without location', act.filter(a => !a.location)],
+      ['Peripherals in use but not attached to anything', act.filter(a => a.class === 'Peripheral' && a.status === 'In use' && !a.parentId)],
+      ['Broken parent links (not found / self / cycle)', act.filter(a => a.parentIssue)],
+      ['Infrastructure without hostname or IP', act.filter(a => a.class === 'Infrastructure' && !['UPS', 'Antenna'].includes(a.type) && (!a.hostname || !a.ip))],
+      ['Infrastructure / facility without custodian', act.filter(a => (a.class === 'Infrastructure' || a.class === 'Facility') && !a.custodian && !a.user)],
     ];
     const L = state.licenses.filter(l => l.exp.key !== 'inactive');
     const lchecks = [
@@ -422,8 +459,9 @@ function renderReports(q) {
     const sel = q.get('u') || '';
     const list = state.assets.filter(a => a.user === sel);
     const ul = sel ? licensesForUser(sel) : [];
+    const kidsOf = list.flatMap(a => a.childIds.map(assetById).filter(Boolean));
     body =`<div class="tools"><input list="users" id="ulookup" placeholder="Type a name…" value="${esc(sel)}"><datalist id="users">${users.map(u => `<option value="${esc(u)}">`).join('')}</datalist><button id="ugo" class="primary">Show</button></div>` +
-      (sel ? table(['Asset', 'Type', 'Model', 'Serial', 'Status', 'Purchased'], list.map(a => [link(a), esc(a.type), esc(a.model), esc(a.serial), statusChip(a.status), fmtDate(a.purchaseDate)])) + `<h2 style="margin-top:16px">Licenses &amp; certificates</h2>` + table(['Name', 'Type', 'Expiry date', 'State'], ul.map(l => [`<a href="#/license/${encodeURIComponent(l.id)}">${esc(l.name)}</a>`, esc(l.itemType), fmtDate(l.expiryDate), expChip(l)])) : '<p class="muted">Pick a person to see everything assigned to them – handy for offboarding.</p>');
+      (sel ? table(['Asset', 'Type', 'Model', 'Serial', 'Status', 'Purchased'], list.map(a => [link(a), esc(a.type), esc(a.model), esc(a.serial), statusChip(a.status), fmtDate(a.purchaseDate)])) + (kidsOf.length ? `<h2 style="margin-top:16px">Attached items</h2>` + table(['Item', 'Category', 'Qty', 'Attached to'], kidsOf.map(k => [link(k), esc(k.type), esc(k.quantity), link(assetById(k.parentId))])) : '') + `<h2 style="margin-top:16px">Licenses &amp; certificates</h2>` + table(['Name', 'Type', 'Expiry date', 'State'], ul.map(l => [`<a href="#/license/${encodeURIComponent(l.id)}">${esc(l.name)}</a>`, esc(l.itemType), fmtDate(l.expiryDate), expChip(l)])) : '<p class="muted">Pick a person to see everything assigned to them – handy for offboarding.</p>');
   }
   $app.innerHTML = `<h1>Reports</h1><div class="tabs">${Object.entries(tabs).map(([k, l]) => `<a href="#/reports?tab=${k}"><button class="${k === tab ? 'active' : ''}" tabindex="-1">${esc(l)}</button></a>`).join('')}</div>${body}`;
   const go = document.getElementById('ugo');

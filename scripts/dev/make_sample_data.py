@@ -78,23 +78,76 @@ for os_name, count in weights:
             "notes": "", "documents": docs,
         })
 
-# non-Intune items
-for k, (cat, mfr, model, price) in enumerate([("Monitor", "Dell", "U2723QE", 520), ("Monitor", "Dell", "P2422H", 190),
-                                              ("Docking station", "Dell", "WD19S", 220), ("Printer", "HP", "LaserJet M428", 450),
-                                              ("Docking station", "Lenovo", "ThinkPad Dock", 180), ("Monitor", "LG", "27UK850", 400)]):
+# ---- non-Intune assets: infrastructure, peripherals (linked to parents), facility ----
+def extra(cls, cat, tag_n, mfr, model, price, years_old, *, parent=None, qty=1, host=None, ip=None, room=None,
+          custodian=None, loc=None, serial=True, status="In use", warranty_years=3, dept=None):
+    global n
     n += 1
-    pdate = today - dt.timedelta(days=random.randint(100, 1400))
-    serial = f"{mfr[:2].upper()}{random.randint(10**6, 10**7 - 1)}"
-    assets.append({
+    pdate = today - dt.timedelta(days=int(365 * years_old) + random.randint(0, 90))
+    ser = f"{mfr[:2].upper()}{random.randint(10**6, 10**7 - 1)}" if serial else None
+    a = {
         "id": f"sp-{n}", "intuneId": None, "inIntune": False, "assetTag": f"AST-{n:05d}", "deviceName": None, "type": cat,
-        "manufacturer": mfr, "model": model, "serial": serial, "os": None, "osVersion": None, "user": "", "userEmail": None,
-        "department": random.choice(list(costc)), "location": random.choice(sites), "costCentre": None,
-        "status": random.choice(["In use", "In stock"]), "compliance": None, "managementState": None, "lastSync": None,
-        "daysSinceLastSync": None, "stale": False, "enrolledDate": None, "enrollmentType": None, "ownerType": None,
-        "imei": None, "mac": None, "storageTotalGB": None, "storageFreeGB": None, "encrypted": None,
-        "purchaseDate": d(pdate), "purchasePrice": price, "supplier": random.choice(suppliers), "invoiceNo": f"INV-{random.randint(2020, 2026)}-{random.randint(100, 999)}",
-        "warrantyEnd": d(pdate + dt.timedelta(days=365 * 3)), "replaceDate": None, "notes": "", "documents": [],
-    })
+        "manufacturer": mfr, "model": model, "serial": ser, "os": None, "osVersion": None, "user": "", "userEmail": None,
+        "department": dept or random.choice(list(costc)), "location": loc or random.choice(sites), "costCentre": None,
+        "status": status, "compliance": None, "managementState": None, "lastSync": None, "daysSinceLastSync": None,
+        "stale": False, "enrolledDate": None, "enrollmentType": None, "ownerType": None, "imei": None, "mac": None,
+        "storageTotalGB": None, "storageFreeGB": None, "encrypted": None,
+        "purchaseDate": d(pdate), "purchasePrice": price, "supplier": random.choice(suppliers),
+        "invoiceNo": f"INV-{random.randint(2020, 2026)}-{random.randint(100, 999)}",
+        "warrantyEnd": d(pdate + dt.timedelta(days=365 * warranty_years)) if warranty_years else None,
+        "replaceDate": None, "notes": "", "documents": [],
+        "class": cls, "quantity": qty, "hostname": host, "ip": ip, "room": room, "custodian": custodian,
+        "parentId": parent["id"] if parent else None, "parentIssue": None, "childIds": [],
+    }
+    if ser and random.random() > 0.3:
+        a["documents"].append({"name": f"{ser}_Invoice.pdf", "docType": "Invoice", "validUntil": None,
+                               "webUrl": f"https://contoso.sharepoint.com/sites/Assets/Asset%20Documents/{ser}_Invoice.pdf"})
+    assets.append(a)
+    return a
+
+
+srv1 = extra("Infrastructure", "Server", 1, "Dell", "PowerEdge R750", 8200, 2.2, host="srv-app-01", ip="10.10.1.11", room="Rack 2 / U14", custodian="john.smith@contoso.com", loc="Athens HQ", dept="IT")
+srv2 = extra("Infrastructure", "Server", 2, "HPE", "ProLiant DL380", 7400, 4.5, host="srv-db-01", ip="10.10.1.12", room="Rack 2 / U18", custodian="dimitris.alexiou@contoso.com", loc="Athens HQ", dept="IT", warranty_years=3)
+extra("Infrastructure", "Router", 3, "Cisco", "ISR 4331", 2900, 3.1, host="rtr-hq-01", ip="10.10.0.1", room="Rack 1 / U2", custodian="john.smith@contoso.com", loc="Athens HQ", dept="IT")
+extra("Infrastructure", "Switch", 4, "HPE Aruba", "2930F 48G", 1800, 3.5, host="sw-hq-01", ip="10.10.0.2", room="Rack 1 / U4", custodian="john.smith@contoso.com", loc="Athens HQ", dept="IT")
+extra("Infrastructure", "Antenna", 5, "Ubiquiti", "AirFiber 60", 900, 1.4, ip="10.10.5.4", room="Roof mast B", custodian="dimitris.alexiou@contoso.com", loc="Warehouse", dept="IT")
+extra("Infrastructure", "Printer", 6, "HP", "LaserJet M428", 450, 2.0, host="prt-fin-01", ip="10.10.2.30", room="Floor 2", loc="Athens HQ", dept="Finance")
+extra("Infrastructure", "Printer", 7, "Brother", "HL-L6400", 380, 5.2, host="prt-ops-02", ip="10.10.2.31", loc="Warehouse", dept="Operations", warranty_years=2)
+extra("Infrastructure", "UPS", 8, "APC", "Smart-UPS 3000", 1500, 3.0, room="Rack 2 / U1", loc="Athens HQ", dept="IT")
+
+laptops = [a for a in assets if a["inIntune"] and a["os"] in ("Windows", "macOS")]
+for lap in laptops[:8]:
+    mon = extra("Peripheral", "Monitor", 0, "Dell", "U2723QE", 520, 1.8, parent=lap, loc=lap["location"], dept=lap["department"], status=lap["status"])
+    extra("Peripheral", "Mouse", 0, "Logitech", "MX Master 3", 90, 1.5, parent=lap, loc=lap["location"], dept=lap["department"], serial=False, warranty_years=0, status=lap["status"])
+    if random.random() > 0.5:
+        extra("Peripheral", "Dock", 0, "Dell", "WD19S", 220, 1.9, parent=lap, loc=lap["location"], dept=lap["department"], status=lap["status"])
+    if random.random() > 0.6:
+        extra("Peripheral", "Network cable", 0, "Generic", "Cat6 2 m", 4, 1.0, parent=mon, qty=2, serial=False, warranty_years=0, loc=lap["location"], dept=lap["department"])
+extra("Peripheral", "Network cable", 0, "Generic", "Cat6 5 m (store stock)", 6, 0.8, qty=40, serial=False, warranty_years=0, status="In stock", loc="Warehouse", dept="IT")
+extra("Peripheral", "Monitor", 0, "LG", "27UK850", 400, 5.5, status="In stock", loc="Warehouse", dept="IT")   # spare monitor, no parent
+extra("Peripheral", "Headset", 0, "Jabra", "Evolve 40", 110, 1.2, parent=srv1, serial=False, warranty_years=0)    # odd: attached to a server, to show a linked item
+
+extra("Facility", "Vehicle", 0, "Toyota", "Proace City (plate IKA-4821)", 21000, 2.8, loc="Athens HQ", custodian="peter.novak@contoso.com", dept="Operations", warranty_years=3)
+extra("Facility", "Vehicle", 0, "Fiat", "Ducato (plate IMB-7733)", 27000, 4.1, loc="Warehouse", custodian="luca.bianchi@contoso.com", dept="Operations", warranty_years=3)
+extra("Facility", "Furniture", 0, "IKEA", "Bekant desk", 250, 4.0, loc="Athens HQ", serial=False, warranty_years=0, dept="Finance")
+extra("Facility", "Furniture", 0, "Steelcase", "Leap chair", 650, 3.0, loc="Athens HQ", serial=False, warranty_years=0, dept="Finance")
+
+# defaults + parent -> children links for all assets
+for a in assets:
+    a.setdefault("class", "Endpoint")
+    for k, v in (("quantity", 1), ("hostname", None), ("ip", None), ("room", None), ("custodian", None), ("parentId", None), ("parentIssue", None)):
+        a.setdefault(k, v)
+    a.setdefault("childIds", [])
+by_id = {a["id"]: a for a in assets}
+for a in assets:
+    if a["parentId"]:
+        by_id[a["parentId"]]["childIds"].append(a["id"])
+# one deliberately broken link for the data-quality report
+broken = [a for a in assets if a["class"] == "Peripheral" and not a["parentId"] and a["status"] != "In stock"]
+if not broken:
+    extra("Peripheral", "Keyboard", 0, "Logitech", "K400", 40, 2.0, serial=False, warranty_years=0)
+    assets[-1].update(parentIssue="parent not found")
+    assets[-1].setdefault("childIds", [])
 
 hist = [
     {"at": (now - dt.timedelta(days=1)).isoformat(), "assetId": assets[3]["id"], "label": assets[3]["deviceName"], "event": "user changed", "detail": "Kate Brown -> " + assets[3]["user"]},
@@ -114,6 +167,10 @@ def u(name):
 
 def dev(a):
     return {"type": "device", "key": a["serial"], "label": a["deviceName"], "assetId": a["id"], "resolved": True}
+
+
+def by_id_tag(model_part):
+    return next(a for a in assets if model_part in (a["model"] or ""))
 
 
 def res(name):
@@ -143,6 +200,10 @@ licenses = [
     lic(7, "VPN client certificate", "Certificate", "Client auth/VPN", "Internal CA", "TEMPLATE VPN-Client", 5, 120, [dev(a) for a in win[:2]]),
     lic(8, "Veeam Backup & Replication", "License", "Maintenance", "Veeam", "VBR-77120", 2, 75, [res("Backup server"), res("DR site host")], cost=2300),
     lic(9, "S/MIME - Maria Papadopoulou (old)", "Certificate", "S/MIME", "GlobalSign", "SN 11:22:33:44", 1, -40, [u("Maria Papadopoulou")], owner="Maria Papadopoulou", status="Renewed", renewed="lic-3"),
+    lic(11, "Vehicle insurance IKA-4821", "Insurance / inspection", "Other", "Hellenic Insurance", "POL-77120", 1, 18, [dev(by_id_tag("Proace City (plate IKA-4821)"))], owner="Peter Novak", cost=640),
+    lic(12, "SIM +30 697 000 1234 - Nikos Dimitriou", "SIM / mobile line", "Other", "Cosmote", "ICCID 8930…4421", 1, 95, [u("Nikos Dimitriou")], owner="John Smith", cost=240),
+    lic(13, "contoso.com (domain)", "Domain", "Other", "GoDaddy", "", 1, 33, [res("www.contoso.com"), res("mail gateway")], owner="Dimitris Alexiou", cost=22, auto=True),
+    lic(14, "Salesforce Sales Cloud", "Online service", "Subscription", "Salesforce", "ORG-9912", 12, 140, [u(p[0]) for p in people if p[1] == "Sales"], owner="Tom Wilson", cost=15000),
     lic(10, "Project Server licenses", "License", "Perpetual", "Microsoft", "", 5, None, [], owner=""),
 ]
 

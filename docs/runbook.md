@@ -12,7 +12,31 @@
 5. Give the service account read access to the cert private key (certlm.msc -> Manage Private Keys).
 
 ## 2. SharePoint (once)
-Site "Assets", with:
+
+### 2a. What is stored where
+| Kind | Lives in |
+|---|---|
+| Intune devices (laptops, desktops, phones, tablets) | Intune; business data (price, warranty, location…) in the **Asset Register**, joined by serial number |
+| Servers, routers, switches, firewalls, access points, antennas, UPS, printers | **Asset Register** (`AssetClass` = Infrastructure; hostname, IP, rack/room, custodian) |
+| Peripherals: monitors, mice, keyboards, docks, headsets, network cables | **Asset Register** (`AssetClass` = Peripheral), linked to what they belong to via **Parent asset**; bulk items (cables) are one row with a **Quantity** |
+| Furniture, vehicles, other physical items | **Asset Register** (`AssetClass` = Facility) |
+| Software licenses, subscriptions, certificates (S/MIME, TLS…), domains, online services/SaaS, SIM cards / mobile lines, vehicle insurance/inspection | **Licenses & Certificates** list (anything with an expiry date; assigned to users, devices/assets or free-text resources) |
+| Invoices, warranty papers, certificate public parts, handover forms | **Asset Documents** library |
+
+### 2b. Create everything with the provisioning script (recommended)
+Run once, by a SharePoint admin (site creation needs SharePoint Administrator or Global Administrator). The script reads `scripts\sharepoint-schema.json` – the single source of truth for lists, columns, choices, views and groups – and is safe to re-run (it only adds what is missing).
+1. `Install-Module PnP.PowerShell -Scope CurrentUser`
+2. Register a PnP interactive-login app once (mandatory since 2024): `Register-PnPEntraIDAppForInteractiveLogin -ApplicationName 'PnP Asset Setup' -Tenant contoso.onmicrosoft.com -SharePointDelegatePermissions AllSites.FullControl` – note the client id it prints.
+3. Dry run: `.\scripts\Initialize-SharePoint.ps1 -SiteUrl https://contoso.sharepoint.com/sites/Assets -ClientId <pnp-app-id> -CollectorClientId <AssetInventory-Reader client id> -CreateSite -WhatIf`
+4. Real run: the same without `-WhatIf` (try it on a test site first). It creates the site (with `-CreateSite`), the two lists and the library with all columns, indexes `SerialNumber`, turns on versioning, adds views (Infrastructure, Peripherals, Facility, In stock, Expiring soon), creates the groups **Asset Owners** (edit) and **Asset Viewers** (read), grants the collector app **read on this one site only** (this replaces step 1.3 above), and writes `config.generated.json` with the site/list ids – merge those into `config.json`.
+5. Read the script's report: lines starting with `!!` mean a column got a different internal name than the schema says (the collector would not find it) – fix before continuing.
+6. Add people to the two groups. Check that the schema and config agree any time you change either: `python3 scripts/dev/check_schema.py`.
+
+### 2c. Load the existing assets (optional)
+Fill `docs\templates\assets-import.csv` in Excel (save as CSV UTF-8) and run `.\scripts\Import-AssetsCsv.ps1 -SiteUrl … -ClientId … -CsvPath …\assets-import.csv -WhatIf`, then without `-WhatIf`. Existing asset tags are skipped; `ParentAssetTag` links peripherals to their parent (by asset tag or serial) in a second pass.
+
+### 2d. Manual alternative / column reference
+The columns the script creates (create them by hand only if you cannot run it) – internal names must match `config.json`. Site "Assets", with:
 
 **List `Asset Register`** (Title = asset tag, e.g. AST-00123). Columns (internal names must match `config.json -> sharePoint.registerFields`):
 SerialNumber (text, indexed), Category (choice), Manufacturer, Model, PurchaseDate (date), PurchasePrice (currency), Supplier, InvoiceNo,
@@ -32,6 +56,12 @@ Get IDs: `GET /sites/{hostname}:/sites/Assets` (site id) and `GET /sites/{siteId
 - Windows Server / VM, PowerShell 7 (or 5.1): `Install-Module Microsoft.Graph.Authentication -Scope AllUsers`.
 - IIS with Static Content + Windows Authentication; HTTPS binding.
 - Service account (gMSA preferred), e.g. `svc-assetsync`.
+
+## 3b. The GUI – what it is, where it lives, how it is called
+- A **read-only** web app (static HTML/JS in `web\`): *Dashboard*, *Assets* (filter by class: Endpoint / Infrastructure / Peripheral / Facility; detail page with attached items, documents, licenses), *Licenses & Certs* (amber/red expiry chips, seats, assignees), *Reports*.
+- It lives on the **one internal Windows server** under IIS, HTTPS only, Windows Authentication, restricted to an AD group. Choose a DNS name such as `https://assets.<company>.local` (alias to the server), a TLS certificate for it, and the AD group.
+- People open it by that URL; every asset, license and filtered list has a link (`#/asset/<id>`, `#/licenses?state=critical`, `#/assets?class=Infrastructure`), so it can go in a Teams tab or a SharePoint quick link.
+- **Nothing is edited in the app.** Data entry happens in SharePoint (list forms / grid view / the CSV import); the app links to the library for documents. Changes show up after the next sync (every ~4 h).
 
 ## 4. Deploy
 1. Copy the repo to e.g. `D:\AssetMgmt`. `Copy-Item config.example.json config.json` and fill tenantId, clientId, thumbprint, SharePoint ids.

@@ -34,7 +34,14 @@
       "status": "LifecycleStatus",
       "assignedTo": "AssignedTo",
       "replaceDate": "ReplaceDate",
-      "notes": "Notes"
+      "notes": "Notes",
+      "assetClass": "AssetClass",
+      "parentAsset": "ParentAssetLookupId",
+      "quantity": "Quantity",
+      "hostname": "Hostname",
+      "ip": "IPAddress",
+      "room": "Room",
+      "custodian": "Custodian"
     },
     "documentFields": {
       "assetKey": "AssetKey",

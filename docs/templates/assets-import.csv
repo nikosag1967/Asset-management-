@@ -1,0 +1,7 @@
+AssetTag,SerialNumber,AssetClass,Category,Manufacturer,Model,ParentAssetTag,Quantity,Hostname,IPAddress,Location,Room,Department,CostCentre,Custodian,LifecycleStatus,PurchaseDate,PurchasePrice,Supplier,InvoiceNo,WarrantyEnd,Notes
+AST-10001,DE7712345,Infrastructure,Server,Dell,PowerEdge R750,,1,srv-app-01,10.10.1.11,Athens HQ,Rack 2 / U14,IT,CC200,john.smith@contoso.com,In use,2024-03-12,8200,Dell Direct,INV-2024-118,2027-03-12,Application server
+AST-10002,,Infrastructure,Router,Cisco,ISR 4331,,1,rtr-hq-01,10.10.0.1,Athens HQ,Rack 1 / U2,IT,CC200,john.smith@contoso.com,In use,2023-06-01,2900,Insight,INV-2023-377,2026-06-01,
+AST-10003,AB123456,Peripheral,Monitor,Dell,U2723QE,AST-10006,1,,,Athens HQ,,Finance,CC100,,In use,2025-01-15,520,Plaisio,INV-2025-009,2028-01-15,Attached to AST-10006 (ParentAssetTag = asset tag or serial of the parent)
+AST-10004,,Peripheral,Network cable,Generic,Cat6 5 m,,40,,,Warehouse,IT store,IT,CC200,,In stock,2025-02-01,6,Plaisio,INV-2025-021,,Bulk stock - one row with a quantity
+AST-10005,,Facility,Vehicle,Toyota,Proace City (plate IKA-4821),,1,,,Athens HQ,,Operations,CC400,peter.novak@contoso.com,In use,2023-09-20,21000,Toyota Hellas,INV-2023-450,2026-09-20,Insurance/inspection go into the Licenses & Certificates list
+AST-10006,PF3ABC12,Endpoint,Laptop,Lenovo,ThinkPad T14,,1,,,Athens HQ,,Finance,CC100,,In use,2024-11-05,1300,Insight,INV-2024-501,2027-11-05,Intune device: joined by serial number

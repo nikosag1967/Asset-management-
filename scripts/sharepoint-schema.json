@@ -1,0 +1,93 @@
+{
+  "_comment": "Single source of truth for the SharePoint structures. Initialize-SharePoint.ps1 creates them from this file; config.example.json field names must match the 'internalName' values (checked by scripts/dev/check_schema.py). Internal names have no spaces so Graph returns exactly these names.",
+  "siteTitle": "Assets",
+  "siteAlias": "Assets",
+  "lists": [
+    {
+      "key": "register",
+      "title": "Asset Register",
+      "template": "GenericList",
+      "description": "One row per asset: Intune devices (joined by serial number) and everything not in Intune.",
+      "titleDisplayName": "Asset tag",
+      "columns": [
+        { "internalName": "SerialNumber", "displayName": "Serial number", "type": "Text", "indexed": true },
+        { "internalName": "AssetClass", "displayName": "Asset class", "type": "Choice", "choices": ["Endpoint", "Infrastructure", "Peripheral", "Facility", "Other"] },
+        { "internalName": "Category", "displayName": "Category", "type": "Choice", "fillIn": true, "choices": [
+            "Laptop", "Desktop", "Phone", "Tablet",
+            "Server", "Router", "Switch", "Firewall", "Access point", "Antenna", "UPS", "Printer", "NAS",
+            "Monitor", "Mouse", "Keyboard", "Dock", "Headset", "Webcam", "Network cable", "Other peripheral",
+            "Furniture", "Vehicle", "Other physical item"] },
+        { "internalName": "Manufacturer", "displayName": "Manufacturer", "type": "Text" },
+        { "internalName": "Model", "displayName": "Model", "type": "Text" },
+        { "internalName": "ParentAsset", "displayName": "Parent asset", "type": "LookupSelf", "lookupField": "Title", "description": "What this item is attached to (laptop, desk, server, rack…)." },
+        { "internalName": "Quantity", "displayName": "Quantity", "type": "Number", "default": "1", "min": 1 },
+        { "internalName": "Hostname", "displayName": "Hostname", "type": "Text" },
+        { "internalName": "IPAddress", "displayName": "IP address", "type": "Text" },
+        { "internalName": "Location", "displayName": "Location", "type": "Text" },
+        { "internalName": "Room", "displayName": "Room / rack / position", "type": "Text" },
+        { "internalName": "Department", "displayName": "Department", "type": "Text" },
+        { "internalName": "CostCentre", "displayName": "Cost centre", "type": "Text" },
+        { "internalName": "Custodian", "displayName": "Custodian", "type": "Text", "description": "Person responsible (UPN or name)." },
+        { "internalName": "AssignedTo", "displayName": "Assigned to (override)", "type": "Text" },
+        { "internalName": "LifecycleStatus", "displayName": "Lifecycle status", "type": "Choice", "default": "In use", "choices": ["In stock", "In use", "In repair", "Lost", "Retired"] },
+        { "internalName": "PurchaseDate", "displayName": "Purchase date", "type": "DateOnly" },
+        { "internalName": "PurchasePrice", "displayName": "Purchase price", "type": "Currency" },
+        { "internalName": "Supplier", "displayName": "Supplier", "type": "Text" },
+        { "internalName": "InvoiceNo", "displayName": "Invoice / PO no.", "type": "Text" },
+        { "internalName": "WarrantyEnd", "displayName": "Warranty end", "type": "DateOnly" },
+        { "internalName": "ReplaceDate", "displayName": "Planned replacement", "type": "DateOnly" },
+        { "internalName": "Notes", "displayName": "Notes", "type": "Note" }
+      ],
+      "views": [
+        { "title": "Infrastructure", "query": "<Where><Eq><FieldRef Name='AssetClass'/><Value Type='Choice'>Infrastructure</Value></Eq></Where>" },
+        { "title": "Peripherals", "query": "<Where><Eq><FieldRef Name='AssetClass'/><Value Type='Choice'>Peripheral</Value></Eq></Where>" },
+        { "title": "Facility", "query": "<Where><Eq><FieldRef Name='AssetClass'/><Value Type='Choice'>Facility</Value></Eq></Where>" },
+        { "title": "In stock", "query": "<Where><Eq><FieldRef Name='LifecycleStatus'/><Value Type='Choice'>In stock</Value></Eq></Where>" }
+      ]
+    },
+    {
+      "key": "licenses",
+      "title": "Licenses & Certificates",
+      "internalUrlName": "LicensesCertificates",
+      "template": "GenericList",
+      "description": "Anything with an expiry date: licenses, subscriptions, certificates (incl. S/MIME), domains, SIM cards, online services, insurance. NEVER store keys or private keys here.",
+      "titleDisplayName": "Name",
+      "columns": [
+        { "internalName": "ItemType", "displayName": "Item type", "type": "Choice", "choices": ["License", "Certificate", "Subscription", "Domain", "Online service", "SIM / mobile line", "Contract", "Insurance / inspection", "Other"] },
+        { "internalName": "Subtype", "displayName": "Subtype", "type": "Choice", "fillIn": true, "choices": ["S/MIME", "TLS/SSL", "Code signing", "Client auth/VPN", "Perpetual", "Subscription", "Maintenance", "Other"] },
+        { "internalName": "Vendor", "displayName": "Vendor / issuer", "type": "Text" },
+        { "internalName": "Reference", "displayName": "Reference", "type": "Text", "description": "Serial, thumbprint, ICCID, order no. - a pointer only, never the secret." },
+        { "internalName": "SeatsTotal", "displayName": "Seats total", "type": "Number", "default": "1", "min": 0 },
+        { "internalName": "StartDate", "displayName": "Start date", "type": "DateOnly" },
+        { "internalName": "ExpiryDate", "displayName": "Expiry date", "type": "DateOnly", "required": true },
+        { "internalName": "AutoRenew", "displayName": "Auto-renew", "type": "Boolean" },
+        { "internalName": "RenewalCost", "displayName": "Renewal cost", "type": "Currency" },
+        { "internalName": "Owner", "displayName": "Owner", "type": "Text", "description": "Person responsible for renewal; use e-mail/UPN to be notified by the digest." },
+        { "internalName": "LifecycleStatus", "displayName": "Status", "type": "Choice", "default": "Active", "choices": ["Active", "Renewed", "Revoked", "Retired"] },
+        { "internalName": "RenewedBy", "displayName": "Renewed by", "type": "LookupSelf", "lookupField": "Title" },
+        { "internalName": "AssignedUsers", "displayName": "Assigned users", "type": "Note", "plainText": true, "description": "UPN/e-mail, one per line." },
+        { "internalName": "AssignedDevices", "displayName": "Assigned devices / assets", "type": "Note", "plainText": true, "description": "Serial, asset tag or device name, one per line." },
+        { "internalName": "AssignedResources", "displayName": "Assigned resources", "type": "Note", "plainText": true, "description": "Servers, websites, shared mailboxes, free text, one per line." }
+      ],
+      "views": [
+        { "title": "Expiring soon", "query": "<Where><And><Eq><FieldRef Name='LifecycleStatus'/><Value Type='Choice'>Active</Value></Eq><Leq><FieldRef Name='ExpiryDate'/><Value Type='DateTime'><Today OffsetDays='60'/></Value></Leq></And></Where><OrderBy><FieldRef Name='ExpiryDate' Ascending='TRUE'/></OrderBy>" }
+      ]
+    },
+    {
+      "key": "documents",
+      "title": "Asset Documents",
+      "template": "DocumentLibrary",
+      "description": "Invoices, warranty papers, certificate public parts, handover forms.",
+      "columns": [
+        { "internalName": "AssetKey", "displayName": "Asset key", "type": "Note", "plainText": true, "description": "Serial numbers, asset tags or a license/certificate name or reference; several allowed, separated by ; or new lines." },
+        { "internalName": "DocType", "displayName": "Document type", "type": "Choice", "choices": ["Invoice", "Warranty", "Delivery note", "Contract/Lease", "Certificate", "Handover form", "Repair report", "Disposal certificate", "Other"] },
+        { "internalName": "ValidUntil", "displayName": "Valid until", "type": "DateOnly" }
+      ],
+      "views": []
+    }
+  ],
+  "groups": [
+    { "name": "Asset Owners", "permission": "Edit", "description": "Maintain the register, licenses and documents." },
+    { "name": "Asset Viewers", "permission": "Read", "description": "Read-only access." }
+  ]
+}

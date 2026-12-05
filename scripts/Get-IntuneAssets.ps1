@@ -92,6 +92,17 @@ function To-DateOnly($v) {
     try { return ([datetime]$v).ToString('yyyy-MM-dd') } catch { return $null }
 }
 
+# Asset class for register rows that don't state one explicitly (the register's AssetClass column wins when set)
+function Get-AssetClass([string]$category) {
+    switch -Regex ($category) {
+        '^(server|router|switch|firewall|access point|antenna|ups|printer|nas|rack|modem|ip camera)' { return 'Infrastructure' }
+        '^(monitor|mouse|keyboard|dock|headset|webcam|network cable|cable|adapter|charger|speaker)'  { return 'Peripheral' }
+        '^(furniture|desk|chair|vehicle|car|van|other physical)'                                   { return 'Facility' }
+        '^(laptop|desktop|phone|tablet|workstation)'                                               { return 'Endpoint' }
+        default { return 'Other' }
+    }
+}
+
 function Get-DeviceType([string]$os, [string]$model) {
     switch -Regex ($os) {
         'Windows'  { return 'Laptop/Desktop' }
@@ -218,8 +229,18 @@ try {
             assignedTo    = [string](& $g 'assignedTo')
             replaceDate   = To-DateOnly (& $g 'replaceDate')
             notes         = [string](& $g 'notes')
+            assetClass    = [string](& $g 'assetClass')
+            quantity      = (& $g 'quantity')
+            hostname      = [string](& $g 'hostname')
+            ip            = [string](& $g 'ip')
+            room          = [string](& $g 'room')
+            custodian     = [string](& $g 'custodian')
+            parentLookup  = [string](& $g 'parentAsset')   # list item id of the parent row (SharePoint lookup)
         }
     }
+    function Get-Qty($bits) { if ($bits.quantity -and [int]$bits.quantity -gt 0) { return [int]$bits.quantity } else { return 1 } }
+    $regRowToAsset = @{}        # register row id -> final asset id (for parent links)
+    $parentRowByAsset = @{}     # asset id -> register row id of its parent
 
     foreach ($i in $intune) {
         if (-not $cfg.includeByod -and $i.managedDeviceOwnerType -eq 'personal') { continue }
@@ -227,7 +248,7 @@ try {
         $reg = $null
         if ($serialKey -and $regBySerial.ContainsKey($serialKey)) { $reg = $regBySerial[$serialKey] }
         $bits = New-RegisterBits $reg
-        if ($reg) { [void]$usedRegister.Add($reg.id) }
+        if ($reg) { [void]$usedRegister.Add($reg.id); $regRowToAsset[[string]$reg.id] = $i.id; if ($bits.parentLookup) { $parentRowByAsset[$i.id] = $bits.parentLookup } }
 
         $last = $null; $days = $null
         if ($i.lastSyncDateTime) { $last = [datetime]$i.lastSyncDateTime; $days = [int]($now.ToUniversalTime() - $last.ToUniversalTime()).TotalDays }
@@ -277,6 +298,15 @@ try {
             replaceDate   = $bits.replaceDate
             notes         = $bits.notes
             documents     = $docList
+            class         = if ($bits.assetClass) { $bits.assetClass } else { 'Endpoint' }
+            quantity      = Get-Qty $bits
+            hostname      = $bits.hostname
+            ip            = $bits.ip
+            room          = $bits.room
+            custodian     = $bits.custodian
+            parentId      = $null
+            parentIssue   = $null
+            childIds      = @()
         })
     }
 
@@ -305,8 +335,36 @@ try {
             purchaseDate = $bits.purchaseDate; purchasePrice = $bits.purchasePrice; supplier = $bits.supplier
             invoiceNo = $bits.invoiceNo; warrantyEnd = $bits.warrantyEnd; replaceDate = $bits.replaceDate
             notes = $bits.notes; documents = $docList
+            class = if ($bits.assetClass) { $bits.assetClass } else { Get-AssetClass $bits.category }
+            quantity = Get-Qty $bits; hostname = $bits.hostname; ip = $bits.ip; room = $bits.room; custodian = $bits.custodian
+            parentId = $null; parentIssue = $null; childIds = @()
         })
+        $regRowToAsset[[string]$r.id] = "sp-$($r.id)"
+        if ($bits.parentLookup) { $parentRowByAsset["sp-$($r.id)"] = $bits.parentLookup }
     }
+
+    # ----- parent / child links (peripherals attached to laptops, desks, servers …) -----
+    $assetById = @{}; foreach ($a in $assets) { $assetById[$a.id] = $a }
+    $childMap = @{}
+    foreach ($a in $assets) {
+        if (-not $parentRowByAsset.ContainsKey($a.id)) { continue }
+        $pid2 = $regRowToAsset[[string]$parentRowByAsset[$a.id]]
+        if (-not $pid2) { $a['parentIssue'] = 'parent not found'; continue }
+        if ($pid2 -eq $a.id) { $a['parentIssue'] = 'self-reference'; continue }
+        # cycle check: walk up the chain
+        $seen = @{ $a.id = $true }; $cur = $pid2; $cycle = $false
+        while ($cur) {
+            if ($seen.ContainsKey($cur)) { $cycle = $true; break }
+            $seen[$cur] = $true
+            $next = $parentRowByAsset[$cur]
+            $cur = if ($next) { $regRowToAsset[[string]$next] } else { $null }
+        }
+        if ($cycle) { $a['parentIssue'] = 'cycle'; continue }
+        $a['parentId'] = $pid2
+        if (-not $childMap.ContainsKey($pid2)) { $childMap[$pid2] = New-Object System.Collections.Generic.List[string] }
+        $childMap[$pid2].Add($a.id)
+    }
+    foreach ($k in $childMap.Keys) { $assetById[$k]['childIds'] = @($childMap[$k]) }
 
     # ----- licenses & certificates (manual SharePoint list) -----
     $licenses = New-Object System.Collections.Generic.List[object]
@@ -382,7 +440,7 @@ try {
             $stamp = $now.ToUniversalTime().ToString('o')
             foreach ($a in $assets) {
                 if (-not $prevById.ContainsKey($a.id)) {
-                    $history += [ordered]@{ at = $stamp; assetId = $a.id; label = "$($a.deviceName) $($a.serial)"; event = 'added'; detail = '' }
+                    $history += [ordered]@{ at = $stamp; assetId = $a.id; label = "$(if ($a.deviceName) { $a.deviceName } else { $a.assetTag }) $($a.serial)"; event = 'added'; detail = '' }
                 } else {
                     $p = $prevById[$a.id]
                     if ("$($p.user)" -ne "$($a.user)") { $history += [ordered]@{ at = $stamp; assetId = $a.id; label = "$($a.deviceName)"; event = 'user changed'; detail = "$($p.user) -> $($a.user)" } }
@@ -391,7 +449,7 @@ try {
             }
             foreach ($p in $prev.assets) {
                 if (-not $curById.ContainsKey($p.id)) {
-                    $history += [ordered]@{ at = $stamp; assetId = $p.id; label = "$($p.deviceName) $($p.serial)"; event = 'removed'; detail = "last user: $($p.user)" }
+                    $history += [ordered]@{ at = $stamp; assetId = $p.id; label = "$(if ($p.deviceName) { $p.deviceName } else { $p.assetTag }) $($p.serial)"; event = 'removed'; detail = "last user: $($p.user)" }
                 }
             }
             if ($prev.PSObject.Properties['licenses']) {
