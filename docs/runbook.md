@@ -57,7 +57,7 @@ No server is needed. A normal Windows PC (or any always-reachable Windows machin
 - Windows 10/11 or Server, PowerShell 7 (or 5.1): `Install-Module Microsoft.Graph.Authentication -Scope CurrentUser`.
 - The **OneDrive sync client** signed in, with the Assets SharePoint library (or a subfolder of it) synced to the PC. Only the finished `Assets.html` is copied into that folder – never `devices.json`, `config.json`, logs or certificates.
 - The certificate of the `AssetInventory-Reader` app in the certificate store of the user that runs the task (non-exportable private key).
-- If the PC is off at 08:30 the task runs as soon as it is available (`-StartWhenAvailable`); a missed day only means data that is one day older. The page shows a red banner when the data is older than `freshness.warnAfterHours` (default 96 h, so a normal weekend does not trigger it).
+- If the PC is off at 08:45 the task runs as soon as it is available (`-StartWhenAvailable`); a missed day only means data that is one day older. The page shows a red banner when the data is older than `freshness.warnAfterHours` (default 96 h, so a normal weekend does not trigger it).
 
 ## 3b. The GUI – what it is, where it lives, how it is called
 - One **self-contained, read-only HTML file** (`Assets.html`, German): *Übersicht*, *Assets* (filter by class; detail page with attached items, documents, licenses), *Lizenzen & Zertifikate* (amber/red expiry chips, seats, assignees), *Auswertungen*. All data is embedded in the file, so it needs no server and no sign-in to open.
