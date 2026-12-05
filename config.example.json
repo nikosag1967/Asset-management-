@@ -3,11 +3,20 @@
   "clientId": "00000000-0000-0000-0000-000000000000",
   "certificateThumbprint": "THUMBPRINT_OF_CERT_IN_LOCALMACHINE_OR_CURRENTUSER_MY_STORE",
 
-  "outputPath": "..\\web\\data\\devices.json",
-  "historyPath": "..\\web\\data\\history.json",
+  "outputPath": "..\\data\\devices.json",
+  "historyPath": "..\\data\\history.json",
   "logPath": "..\\logs\\asset-sync.log",
 
   "staleAfterDays": 30,
+  "freshness": { "warnAfterHours": 96 },
+
+  "publish": {
+    "enabled": true,
+    "pageOutputPath": "..\\data\\Assets.html",
+    "syncFolder": "C:\\Users\\<you>\\<Company>\\<Assets site> - Documents\\Assets",
+    "fileName": "Assets.html"
+  },
+
   "includeByod": true,
   "maxHistoryEntries": 500,
 
@@ -81,7 +90,7 @@
   "digest": {
     "thresholds": [60, 30, 14, 7],
     "statePath": "..\\data\\alert-state.json",
-    "maxDataAgeHours": 24,
+    "maxDataAgeHours": 96,
     "email": {
       "enabled": false,
       "from": "assets@contoso.com",

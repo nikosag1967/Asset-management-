@@ -42,7 +42,7 @@ function Write-Log([string]$msg, [string]$level = 'INFO') {
 function Send-Alert([string]$text) {
     if ($script:Config.alerts.teamsWebhookUrl) {
         try {
-            $body = @{ text = "Asset sync: $text" } | ConvertTo-Json
+            $body = @{ text = "Asset-Abgleich: $text" } | ConvertTo-Json
             Invoke-RestMethod -Uri $script:Config.alerts.teamsWebhookUrl -Method Post -Body $body -ContentType 'application/json' | Out-Null
         } catch { Write-Log "Alert failed: $($_.Exception.Message)" 'WARN' }
     }
@@ -475,6 +475,7 @@ try {
         config       = [ordered]@{
             expiry                = $(if ($cfg.PSObject.Properties['expiry']) { $cfg.expiry } else { [ordered]@{ warnDays = 60; critDays = 30 } })
             staleAfterDays        = $staleDays
+            warnAfterHours        = $(if ($cfg.PSObject.Properties['freshness']) { [int]$cfg.freshness.warnAfterHours } else { 96 })
             intunePortalDeviceUrl = $cfg.ui.intunePortalDeviceUrl
             sharePointLibraryUrl  = $sp.libraryUrl
         }
@@ -492,10 +493,25 @@ try {
 
     Write-Log "Sync OK: $($assets.Count) assets written to $outputPath"
     Disconnect-MgGraph | Out-Null
+
+    # ----- standalone page: one self-contained HTML file, optionally copied into the OneDrive-synced SharePoint folder -----
+    $pub = $null
+    if ($cfg.PSObject.Properties['publish'] -and $cfg.publish.enabled) { $pub = $cfg.publish }
+    if ($pub) {
+        try {
+            $buildArgs = @{ DataPath = $outputPath; OutPath = (Resolve-RelPath $pub.pageOutputPath) }
+            if ($pub.syncFolder) { $buildArgs.PublishFolder = $pub.syncFolder; $buildArgs.PublishName = $(if ($pub.fileName) { $pub.fileName } else { 'Assets.html' }) }
+            & (Join-Path $PSScriptRoot 'Build-StandalonePage.ps1') @buildArgs | ForEach-Object { Write-Log "$_" }
+        } catch {
+            Write-Log "Page build/publish FAILED (data file is fine): $($_.Exception.Message)" 'ERROR'
+            Send-Alert "Seite erstellen/veröffentlichen FEHLGESCHLAGEN - $($_.Exception.Message)"
+            exit 1
+        }
+    }
     exit 0
 }
 catch {
     Write-Log "Sync FAILED: $($_.Exception.Message)" 'ERROR'
-    Send-Alert "FAILED - $($_.Exception.Message)"
+    Send-Alert "FEHLGESCHLAGEN - $($_.Exception.Message)"
     exit 1
 }

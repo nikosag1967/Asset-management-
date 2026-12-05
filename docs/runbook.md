@@ -9,7 +9,7 @@
    `POST https://graph.microsoft.com/v1.0/sites/{siteId}/permissions`
    body: `{"roles":["read"],"grantedToIdentities":[{"application":{"id":"<clientId>","displayName":"AssetInventory-Reader"}}]}`
 4. Certificates & secrets -> upload the public `.cer` (create with `New-SelfSignedCertificate -Subject CN=AssetInventory -CertStoreLocation Cert:\LocalMachine\My -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddYears(2)`; export the public part). Note the expiry date in your calendar.
-5. Give the service account read access to the cert private key (certlm.msc -> Manage Private Keys).
+5. Create the certificate in the Windows certificate store of that user (certmgr.msc); the private key stays non-exportable.
 
 ## 2. SharePoint (once)
 
@@ -52,51 +52,57 @@ Seats used = number of assignees. Items with status Renewed/Revoked/Retired are 
 
 Get IDs: `GET /sites/{hostname}:/sites/Assets` (site id) and `GET /sites/{siteId}/lists?$select=id,displayName`.
 
-## 3. Server
-- Windows Server / VM, PowerShell 7 (or 5.1): `Install-Module Microsoft.Graph.Authentication -Scope AllUsers`.
-- IIS with Static Content + Windows Authentication; HTTPS binding.
-- Service account (gMSA preferred), e.g. `svc-assetsync`.
+## 3. The PC that runs the sync
+No server is needed. A normal Windows PC (or any always-reachable Windows machine) runs one scheduled task on weekdays, like the vuln-agent project:
+- Windows 10/11 or Server, PowerShell 7 (or 5.1): `Install-Module Microsoft.Graph.Authentication -Scope CurrentUser`.
+- The **OneDrive sync client** signed in, with the Assets SharePoint library (or a subfolder of it) synced to the PC. Only the finished `Assets.html` is copied into that folder – never `devices.json`, `config.json`, logs or certificates.
+- The certificate of the `AssetInventory-Reader` app in the certificate store of the user that runs the task (non-exportable private key).
+- If the PC is off at 08:30 the task runs as soon as it is available (`-StartWhenAvailable`); a missed day only means data that is one day older. The page shows a red banner when the data is older than `freshness.warnAfterHours` (default 96 h, so a normal weekend does not trigger it).
 
 ## 3b. The GUI – what it is, where it lives, how it is called
-- A **read-only** web app (static HTML/JS in `web\`): *Dashboard*, *Assets* (filter by class: Endpoint / Infrastructure / Peripheral / Facility; detail page with attached items, documents, licenses), *Licenses & Certs* (amber/red expiry chips, seats, assignees), *Reports*.
-- It lives on the **one internal Windows server** under IIS, HTTPS only, Windows Authentication, restricted to an AD group. Choose a DNS name such as `https://assets.<company>.local` (alias to the server), a TLS certificate for it, and the AD group.
-- People open it by that URL; every asset, license and filtered list has a link (`#/asset/<id>`, `#/licenses?state=critical`, `#/assets?class=Infrastructure`), so it can go in a Teams tab or a SharePoint quick link.
-- **Nothing is edited in the app.** Data entry happens in SharePoint (list forms / grid view / the CSV import); the app links to the library for documents. Changes show up after the next sync (every ~4 h).
+- One **self-contained, read-only HTML file** (`Assets.html`, German): *Übersicht*, *Assets* (filter by class; detail page with attached items, documents, licenses), *Lizenzen & Zertifikate* (amber/red expiry chips, seats, assignees), *Auswertungen*. All data is embedded in the file, so it needs no server and no sign-in to open.
+- It lives in the SharePoint library of the Assets site (the sync client copies it there after each run). IT team members open it from the library, from a link in a Teams channel/SharePoint page, or from the synced folder. If SharePoint downloads the file instead of showing it, open the downloaded/synced copy in the browser – it works the same.
+- Links inside the page (`#/asset/<id>`, `#/licenses?state=critical`, …) work within the opened file. Document links open in SharePoint with the viewer's own permissions.
+- **Nothing is edited in the page.** Data entry happens in SharePoint (list forms / grid view / the CSV import). Changes show up after the next run – or run the task manually (see 6).
+- The file contains all asset data including user names: keep the SharePoint site restricted to the IT team.
+- *Optional alternative:* the same `web\` folder can be served by IIS (it falls back to `data\devices.json` when no data is embedded).
 
-## 4. Deploy
-1. Copy the repo to e.g. `D:\AssetMgmt`. `Copy-Item config.example.json config.json` and fill tenantId, clientId, thumbprint, SharePoint ids.
-2. IIS site root = `D:\AssetMgmt\web`; disable Anonymous, enable Windows Authentication, add authorization rule allowing only the viewers AD group; directory browsing off; for `data/*.json` add response header `Cache-Control: no-store`.
-3. NTFS: service account = Modify on `web\data` and `logs`; IIS app pool identity = Read on `web`; nobody else needs `config.json`.
+## 4. Install
+1. Copy the repo to e.g. `C:\AssetMgmt`. `Copy-Item config.example.json config.json` and fill tenantId, clientId, thumbprint, SharePoint ids, and `publish.syncFolder` (the local path of the synced library folder, e.g. `C:\Users\<you>\<Company>\Assets - Documents\Assets`).
+2. Keep `config.json` and the `data\` and `logs\` folders readable only by the user that runs the task.
+3. Test: `pwsh scripts\Get-IntuneAssets.ps1`, then open `data\Assets.html` and the copy in the synced folder.
 
-## 5. Scheduled task
+## 5. Scheduled tasks (weekdays 08:30)
 ```powershell
-$a = New-ScheduledTaskAction -Execute 'pwsh.exe' -Argument '-NoProfile -File D:\AssetMgmt\scripts\Get-IntuneAssets.ps1'
-$t = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Hours 4)
-$p = New-ScheduledTaskPrincipal -UserId 'DOMAIN\svc-assetsync$' -LogonType Password -RunLevel Limited
-$s = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 10) -StartWhenAvailable
-Register-ScheduledTask -TaskName 'AssetSync' -Action $a -Trigger $t -Principal $p -Settings $s
+$a = New-ScheduledTaskAction -Execute 'pwsh.exe' -Argument '-NoProfile -File C:\AssetMgmt\scripts\Get-IntuneAssets.ps1'
+$t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 8:30
+$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 10)
+Register-ScheduledTask -TaskName 'AssetSync' -Action $a -Trigger $t -Settings $s   # runs as the current user, when logged on
 ```
+"Run whether user is logged on or not" needs the user's password stored in the task; running only when logged on is fine for a normal workstation, because `-StartWhenAvailable` catches up after a missed start. Do not remove your own Intune-Export task; this one is separate.
 
-### 5b. Expiry digest (daily)
-`scripts\Send-ExpiryDigest.ps1` reads `devices.json` and notifies when a license/certificate reaches 60 / 30 / 14 / 7 days before expiry (`digest.thresholds`) and when it expires. Each stage is sent once per item and expiry date (state in `data\alert-state.json`); changing the expiry date (renewal) re-arms the item. It also warns once a day if `devices.json` is older than `digest.maxDataAgeHours`.
+### 5b. Expiry digest
+`scripts\Send-ExpiryDigest.ps1` reads `devices.json` and notifies (German text) when a license/certificate reaches 60 / 30 / 14 / 7 days before expiry (`digest.thresholds`) and when it expires. Each stage is sent once per item and expiry date (state in `data\alert-state.json`); changing the expiry date (renewal) re-arms the item. It also warns once a day if `devices.json` is older than `digest.maxDataAgeHours` (default 96).
 ```powershell
-$a = New-ScheduledTaskAction -Execute 'pwsh.exe' -Argument '-NoProfile -File D:\AssetMgmt\scripts\Send-ExpiryDigest.ps1'
-$t = New-ScheduledTaskTrigger -Daily -At 7:30
-Register-ScheduledTask -TaskName 'AssetExpiryDigest' -Action $a -Trigger $t -Principal $p -Settings $s   # same principal/settings as above
+$a = New-ScheduledTaskAction -Execute 'pwsh.exe' -Argument '-NoProfile -File C:\AssetMgmt\scripts\Send-ExpiryDigest.ps1'
+$t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 8:50
+Register-ScheduledTask -TaskName 'AssetExpiryDigest' -Action $a -Trigger $t -Settings $s
 ```
 - **Teams:** put a webhook URL in `alerts.teamsWebhookUrl` (the script posts `{"text": "..."}`; if you use a Power Automate *Workflows* webhook, adapt its trigger to accept that payload).
 - **E-mail (optional):** set `digest.email.enabled=true`, `from`, `to`, `notifyOwners`. Needs the Graph application permission `Mail.Send` – restrict it to the one sender mailbox with an Exchange *application access policy* (`New-ApplicationAccessPolicy`), otherwise the app could send as anyone.
 - Test without sending anything: `pwsh scripts\Send-ExpiryDigest.ps1 -DryRun`.
-- Colours in the web app use `expiry.warnDays` (amber, default 60) and `expiry.critDays` (red, default 30); expired items are shown in strong red.
+- Colours in the page use `expiry.warnDays` (amber, default 60) and `expiry.critDays` (red, default 30); expired items are shown in strong red.
 
 ## 6. First run / verification
-- Run the script by hand as the service account. Check `logs\asset-sync.log` and `web\data\devices.json`.
+- Run `scripts\Get-IntuneAssets.ps1` by hand. Check `logs\asset-sync.log`, `data\devices.json` and `data\Assets.html`; the synced folder must contain only `Assets.html`.
 - Compare device counts per OS with Intune portal -> Devices -> All devices. Spot-check 5 devices (serial, user, last sync).
-- Break the cert thumbprint temporarily: the old JSON must stay, the log shows ERROR, the Teams alert fires (if configured), and after 24h the site shows the red stale banner.
-- Browse as an allowed user and as a non-allowed user.
+- Break the cert thumbprint temporarily: the old JSON and page stay, the log shows ERROR and the Teams alert fires (if configured).
+- Stop the OneDrive client or point `publish.syncFolder` to a wrong folder: the run reports "Publish folder not found" and exits with an error, the data file stays fine.
+- Open the page from SharePoint as a team member and as someone without access to the site.
 
 ## 7. Operations
+- **Run it now:** Task Scheduler -> AssetSync -> Run (or `Start-ScheduledTask -TaskName AssetSync`).
 - **Cert renewal:** create new cert, upload public part to the app, update `certificateThumbprint`, delete the old one. Do this before expiry.
-- **Job failing:** check `logs\asset-sync.log`; common causes – expired cert, consent removed, Graph throttling (script retries), SharePoint column renamed (update `config.json` field names).
+- **Job failing:** check `logs\asset-sync.log`; common causes – expired cert, consent removed, Graph throttling (script retries), SharePoint column renamed (update `config.json` field names), OneDrive not running.
 - **BYOD:** set `includeByod` to false to exclude personally-owned devices.
-- **Safety:** the script refuses to overwrite `devices.json` if Intune returns 0 devices.
+- **Safety:** the script refuses to overwrite `devices.json` if Intune returns 0 devices; only the finished HTML page is ever copied into the synced folder.

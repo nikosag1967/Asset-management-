@@ -45,7 +45,7 @@ try {
     $dg = Get-Opt $cfg 'digest' $null
     $thresholds = @(Get-Opt $dg 'thresholds' @(60, 30, 14, 7)) | Sort-Object -Descending
     $statePath  = Resolve-RelPath (Get-Opt $dg 'statePath' '..\data\alert-state.json')
-    $maxAgeHrs  = [int](Get-Opt $dg 'maxDataAgeHours' 24)
+    $maxAgeHrs  = [int](Get-Opt $dg 'maxDataAgeHours' 96)
     $teamsUrl   = [string](Get-Opt (Get-Opt $cfg 'alerts' $null) 'teamsWebhookUrl' '')
     $mail       = Get-Opt $dg 'email' $null
     $mailOn     = [bool](Get-Opt $mail 'enabled' $false)
@@ -94,7 +94,7 @@ try {
     if ($ageHrs -gt $maxAgeHrs) {
         $key = '__datastale'
         if (-not ($state.ContainsKey($key) -and $state[$key].date -eq $today.ToString('yyyy-MM-dd'))) {
-            $staleMsg = "Asset data is $([int]$ageHrs) hours old - the sync task may be failing."
+            $staleMsg = "Die Asset-Daten sind $([int]$ageHrs) Stunden alt - der Abgleich läuft möglicherweise nicht."
             $newState[$key] = [pscustomobject]@{ date = $today.ToString('yyyy-MM-dd') }
         }
     }
@@ -107,12 +107,12 @@ try {
     $enc = { param($s) [System.Net.WebUtility]::HtmlEncode([string]$s) }
     foreach ($d in ($due | Sort-Object days)) {
         $l = $d.item
-        $when = if ($d.days -lt 0) { "EXPIRED $(-$d.days) d ago" } elseif ($d.days -eq 0) { 'expires TODAY' } else { "expires in $($d.days) d" }
+        $when = if ($d.days -lt 0) { "ABGELAUFEN seit $(-$d.days) T." } elseif ($d.days -eq 0) { 'läuft HEUTE ab' } else { "läuft in $($d.days) T. ab" }
         $who = (@($l.assignments) | ForEach-Object { $_.label }) -join ', '
-        $lines.Add("- **$($l.name)** ($($l.itemType)) - $when ($($l.expiryDate)) - owner: $(if ($l.owner) { $l.owner } else { 'NOT SET' }) - assigned: $(if ($who) { $who } else { '-' })")
+        $lines.Add("- **$($l.name)** ($($l.itemType)) - $when ($($l.expiryDate)) - Verantwortlich: $(if ($l.owner) { $l.owner } else { 'NICHT GESETZT' }) - Zugeordnet: $(if ($who) { $who } else { '-' })")
         $htmlRows.Add("<tr><td>$(& $enc $l.name)</td><td>$(& $enc $l.itemType)</td><td>$(& $enc $when)</td><td>$(& $enc $l.expiryDate)</td><td>$(& $enc $l.owner)</td><td>$(& $enc $who)</td></tr>")
     }
-    $text = "Licenses & certificates needing attention`n`n" + ($lines -join "`n")
+    $text = "Lizenzen & Zertifikate mit Handlungsbedarf`n`n" + ($lines -join "`n")
     if ($staleMsg) { $text += "`n`n$staleMsg" }
 
     if ($DryRun) { Write-Host "---- DRY RUN ----`n$text`n-----------------"; exit 0 }
@@ -120,7 +120,7 @@ try {
     # ----- send -----
     if ($teamsUrl) {
         Invoke-RestMethod -Uri $teamsUrl -Method Post -ContentType 'application/json' -Body (@{ text = $text } | ConvertTo-Json) | Out-Null
-        Write-Log "Teams message sent ($($due.Count) items)"
+        Write-Log "Teams-Nachricht gesendet ($($due.Count) items)"
     }
     if ($mailOn -and $due.Count -gt 0) {
         Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
@@ -131,14 +131,14 @@ try {
                        toRecipients = @($to | ForEach-Object { @{ emailAddress = @{ address = $_ } } }) }; saveToSentItems = $false } | ConvertTo-Json -Depth 8
             Invoke-MgGraphRequest -Method POST -Uri "https://graph.microsoft.com/v1.0/users/$($mail.from)/sendMail" -Body $body -ContentType 'application/json' | Out-Null
         }
-        $head = '<table border="1" cellpadding="4" style="border-collapse:collapse;font-family:Segoe UI,sans-serif;font-size:13px"><tr><th>Item</th><th>Type</th><th>When</th><th>Date</th><th>Owner</th><th>Assigned</th></tr>'
-        & $send @($mail.to) "Licenses & certificates expiring ($($due.Count))" ("<p>The following items reached a new expiry stage:</p>$head$($htmlRows -join '')</table>")
+        $head = '<table border="1" cellpadding="4" style="border-collapse:collapse;font-family:Segoe UI,sans-serif;font-size:13px"><tr><th>Eintrag</th><th>Typ</th><th>Wann</th><th>Datum</th><th>Verantwortlich</th><th>Zugeordnet</th></tr>'
+        & $send @($mail.to) "Lizenzen & Zertifikate laufen ab ($($due.Count))" ("<p>Folgende Einträge haben eine neue Ablaufstufe erreicht:</p>$head$($htmlRows -join '')</table>")
         if (Get-Opt $mail 'notifyOwners' $false) {
             foreach ($grp in ($due | Where-Object { $_.item.owner -match '@' } | Group-Object { $_.item.owner })) {
                 $rows = ($grp.Group | Sort-Object days | ForEach-Object {
                     $l = $_.item; $who = (@($l.assignments) | ForEach-Object { $_.label }) -join ', '
-                    "<tr><td>$(& $enc $l.name)</td><td>$(& $enc $l.itemType)</td><td>$(& $enc $(if ($_.days -lt 0) { "EXPIRED $(-$_.days) d ago" } else { "in $($_.days) d" }))</td><td>$(& $enc $l.expiryDate)</td><td>$(& $enc $l.owner)</td><td>$(& $enc $who)</td></tr>" }) -join ''
-                & $send @($grp.Name) 'Your license/certificate is about to expire' ("<p>You are the owner of these items:</p>$head$rows</table>")
+                    "<tr><td>$(& $enc $l.name)</td><td>$(& $enc $l.itemType)</td><td>$(& $enc $(if ($_.days -lt 0) { "ABGELAUFEN seit $(-$_.days) T." } else { "in $($_.days) T." }))</td><td>$(& $enc $l.expiryDate)</td><td>$(& $enc $l.owner)</td><td>$(& $enc $who)</td></tr>" }) -join ''
+                & $send @($grp.Name) 'Ihre Lizenz / Ihr Zertifikat läuft bald ab' ("<p>Sie sind verantwortlich für diese Einträge:</p>$head$rows</table>")
             }
         }
         Write-Log 'E-mail digest sent'
